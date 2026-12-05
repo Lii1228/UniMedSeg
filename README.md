@@ -132,42 +132,36 @@ Both commands evaluate all 16 tasks. Add `--tasks 39` for liver alone. The manif
 
 At inference the model receives the query image and support image-mask pairs. The 2D sampler uses the reference mask to select a foreground query slice. The evaluator thresholds raw outputs at 0.5, averages scan scores within each subject, weights subjects equally within each task, and weights the 16 tasks equally. The JSON output includes per-prediction foreground counts, chosen slice indices in 2D, task Dice, macro Dice, and the checkpoint and manifest hashes. Scores are fractions on [0, 1].
 
-### Sample inference
+### Paired comparison on the five Liver cases
 
-The first command runs the Brain text sample with L. The other entry points use the Liver examples for visual in-context or interactive evaluation. For reproducible S/L scores on the bundled cases, use the [paired Liver comparison](#paired-comparison-on-the-five-liver-cases).
+By default, both ICL scripts evaluate `case1` against `case2` through `case5` using the [bundled draw schedule](splits/liver_example.json.gz). S and L use the same inputs across eight rounds. In 3D, each round uses all four support volumes. In 2D, each round evaluates one foreground target slice on each of the three axes. Each query uses 16 support slices in the same orientation, four from each support case.
+
+Run both model sizes from the repository root with the released checkpoints.
 
 ```bash
-bash run_inference.sh UniMedSeg/checkpoints/UniMedSeg-L.ckpt
-python eval_script/eval_ICL.py --checkpoint_path UniMedSeg/checkpoints/UniMedSeg-S.ckpt
-python eval_script/eval_ICL_2D.py --checkpoint_path UniMedSeg/checkpoints/UniMedSeg-S.ckpt
-python eval_script/eval_interactive.py --checkpoint_path UniMedSeg/checkpoints/UniMedSeg-L.ckpt
+for model in S L; do
+    weights="UniMedSeg/checkpoints/UniMedSeg-${model}.ckpt"
+    python eval_script/eval_ICL_2D.py --checkpoint_path "$weights"
+    python eval_script/eval_ICL.py --checkpoint_path "$weights"
+done
 ```
 
-Sample inference writes JSON metrics to `opensource_eval_results/`.
-
-#### Paired comparison on the five Liver cases
-
-Use `case1` as the target and `case2` through `case5` as supports. In each of eight rounds, both checkpoints receive the same four support volumes in 3D. In 2D, each of the three orientations uses one foreground target slice and 16 same-orientation support slices, four from each support case.
+Each run prints its Dice score as a fraction and writes the per-draw results to `opensource_eval_results/`. Multiply `summary.macro_dice` by 100 to compare with the table. The 2D score pools foreground counts across 24 query slices. The 3D score averages eight whole-volume Dice values.
 
 | Liver Dice (%) | Example S | Example L | Paper S | Paper L |
 | --- | ---: | ---: | ---: | ---: |
 | 2D ICL (Table III) | 80.75 | 82.48 | 79.33 | 79.45 |
 | 3D ICL (Table II) | 94.32 | 95.36 | 94.09 | 95.11 |
 
-The example was selected for its scores. We tested 35 target cases against two fixed groups of four support cases and chose the eligible combination with the smallest sum of absolute differences from the four Liver entries in Tables II and III. Eligibility required L to score higher than S in both dimensions on the paired comparison and on average in eight quick runs. The example scores describe one target patient. The paper columns summarize the full Liver cohort.
-
-Run the paired comparison from the repository root with the published draw schedule.
-
-```bash
-mkdir -p results
-curl -fsSL https://raw.githubusercontent.com/Lii1228/UniMedSeg/f2c8dcafb15ced65da449bfd7b692ae5139b13ad/splits/liver_example.json.gz -o results/liver_draws.json.gz
-for model in S L; do
-    weights="UniMedSeg/checkpoints/UniMedSeg-${model}.ckpt"
-    python eval_script/eval_ICL_2D.py --data_dir . --manifest results/liver_draws.json.gz --checkpoint_path "$weights" --output "results/liver_${model}_2d.json"
-    python eval_script/eval_ICL.py --data_dir . --manifest results/liver_draws.json.gz --checkpoint_path "$weights" --output "results/liver_${model}_3d.json"
-done
-```
-
-With no `--data_dir`, the quick commands above draw a random group with one support and use one support slice per 2D query. Over eight paired runs (seeds 20261018 through 20261025, reset after loading each checkpoint), the mean quick-run Dice was 35.25% (S) and 47.24% (L) in 2D and 94.07% (S) and 95.73% (L) in 3D. Individual quick runs can give a different ordering.
+The example was selected for its scores. We tested 35 target cases against two fixed groups of four support cases and chose the eligible combination with the smallest sum of absolute differences from the four Liver entries in Tables II and III. Eligibility required L to score higher than S in both dimensions on the paired comparison and on average in eight runs of the former single-support sample. The example scores describe one target patient. The paper columns summarize the full Liver cohort.
 
 In bundled filename order, the source cases are `0036`, `0004`, `0018`, `0028`, `0030` from the `FLARE22_Tr_` series. The images and masks were resampled to 128 × 128 × 128 and renamed. The FLARE22 deposit by Jun Ma lists CC BY 4.0. The CT images from the Medical Segmentation Decathlon are shared under CC BY-SA 4.0. FLARE22 specifies research use for the AbdomenCT-1K organ annotations, including the liver masks. [FLARE22 release](https://doi.org/10.5281/zenodo.7860267) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) · [Medical Segmentation Decathlon](https://medicaldecathlon.com/) · [Simpson et al.](https://arxiv.org/abs/1902.09063) · [Ma et al.](https://ieeexplore.ieee.org/document/9497733)
+
+### Text and interactive examples
+
+Run the Brain text sample or the Liver interactive sample with the L checkpoint.
+
+```bash
+bash run_inference.sh UniMedSeg/checkpoints/UniMedSeg-L.ckpt
+python eval_script/eval_interactive.py --checkpoint_path UniMedSeg/checkpoints/UniMedSeg-L.ckpt
+```
