@@ -113,6 +113,27 @@ CSV metrics, the best validation checkpoint, and `last.ckpt` are written under `
 
 ## Evaluation
 
+### Subject-disjoint 3D and 2D ICL (Tables II and III)
+
+Run the [ICL evaluator](eval_script/eval_icl_disjoint.py) with either released checkpoint. Set `DATA_ROOT` to the directory containing the preprocessed 128 x 128 x 128 nnU-Net datasets named in the [frozen manifest](eval_script/icl_draws.json.gz).
+
+```bash
+WEIGHTS=UniMedSeg/checkpoints/UniMedSeg-S.ckpt
+python -m eval_script.eval_icl_disjoint --mode 3d --checkpoint_path "$WEIGHTS" --data_dir "$DATA_ROOT" --output results/icl_3d.json
+python -m eval_script.eval_icl_disjoint --mode 2d --checkpoint_path "$WEIGHTS" --data_dir "$DATA_ROOT" --output results/icl_2d.json
+```
+
+Both commands evaluate all 16 tasks. Add `--tasks 39` for liver alone. The manifest records each target and support scan, its subject and role, the ordered supports for each draw, and each 2D slice seed. Case keys are SHA-256 hashes of the original filename stems (excluding the channel suffix and NIfTI extension). Linked scans and raw/processed representations share a subject ID. The cohort excludes known training subjects. Each human dataset family has eight support subjects. The animal cohort has four support and three target subjects. Target and support subjects are disjoint across tasks. The cohort and 3D draw seed was 20261017. The 2D schedule used 20261018.
+
+| | 3D ICL | 2D ICL |
+| --- | --- | --- |
+| Each of eight rounds per target scan | Four distinct support subjects sampled without replacement, one labeled volume per subject | One foreground query slice on each of three orthogonal axes. Each query receives 16 labeled slices in the same orientation, balanced across the fixed support subjects. |
+| Scan Dice | Arithmetic mean of eight whole-volume Dice scores | Pool foreground intersections and predicted and reference foreground counts over all 24 slices, then compute one Dice score. |
+
+At inference the model receives the query image and support image-mask pairs. The 2D sampler uses the reference mask to select a foreground query slice. The evaluator thresholds raw outputs at 0.5, averages scan scores within each subject, weights subjects equally within each task, and weights the 16 tasks equally. The JSON output includes per-prediction foreground counts, chosen slice indices in 2D, task Dice, macro Dice, and the checkpoint and manifest hashes. Scores are fractions on [0, 1].
+
+### Sample inference
+
 The first command runs the Brain text sample with L. The other entry points use the Liver examples for visual in-context or interactive evaluation.
 
 ```bash
