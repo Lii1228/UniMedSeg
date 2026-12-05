@@ -11,15 +11,12 @@ def parse_bool(value):
     raise argparse.ArgumentTypeError("Expected true or false.")
 
 
-def get_parser(*, fixed_icl=False):
+def get_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--checkpoint_path", required=True, help="Checkpoint file or directory."
     )
     parser.add_argument("--checkpoint_index", type=int, default=-1)
-    parser.add_argument("--device", default="cuda:0")
-    if fixed_icl:
-        return parser
     parser.add_argument(
         "--model_name",
         default="UniMedSeg",
@@ -41,6 +38,7 @@ def get_parser(*, fixed_icl=False):
     parser.add_argument("--len_divid", type=int, default=1)
     parser.add_argument("--train_or_val_split_rate", type=float, default=0.95)
     parser.add_argument("--batch_size", type=int, choices=[1], default=1)
+    parser.add_argument("--device", default="cuda:0")
     return parser
 
 
