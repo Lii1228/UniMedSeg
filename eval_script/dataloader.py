@@ -1,6 +1,11 @@
+import gzip
+import hashlib
 import json
 import os
 import random
+from collections import Counter, defaultdict
+from functools import lru_cache
+from pathlib import Path
 
 import nibabel as nib
 import numpy as np
@@ -822,6 +827,140 @@ class MetaDataset_Multi_Extended(MetaDataset_Multi):
         normalized = (target_in - min_vals) / dynamic_range
 
         return normalized
+
+
+def icl_record_key(record):
+    return record["case"], record["draw"], record.get("axis")
+
+
+def load_icl_manifest(path):
+    """Read fixed draws and enforce global subject separation and per-scan coverage."""
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    cases = manifest["cases"]
+    roles = defaultdict(set)
+    identities = {}
+    pools = defaultdict(set)
+    for case in cases:
+        subject, role = case["subject"], case["role"]
+        if (
+            role not in {"target", "support"}
+            or str(case["task"]) not in manifest["tasks"]
+        ):
+            raise ValueError("Invalid case assignment.")
+        identity = case["dataset"], case["case_key"]
+        if identities.setdefault(identity, subject) != subject:
+            raise ValueError("The same scan has conflicting subject IDs.")
+        roles[subject].add(role)
+        if role == "support":
+            pools[case["task"], case["dataset"]].add(subject)
+    if any(len(role) != 1 for role in roles.values()):
+        raise ValueError("A subject appears in both the target and support pools.")
+
+    expected = {
+        (mode, i, draw, axis)
+        for i, case in enumerate(cases)
+        if case["role"] == "target"
+        for draw in range(8)
+        for mode, axes in (("3d", (None,)), ("2d", range(3)))
+        for axis in axes
+    }
+    for record in manifest["records"]:
+        mode = record["mode"]
+        key = (mode, *icl_record_key(record))
+        if key not in expected:
+            raise ValueError(f"Duplicated or unexpected query {key}.")
+        expected.remove(key)
+        case = cases[record["case"]]
+        indices = record["supports"]
+        if any(type(i) is not int or not 0 <= i < len(cases) for i in indices):
+            raise ValueError("Invalid support scan index.")
+        context = [cases[i] for i in indices]
+        if any(
+            s["role"] != "support"
+            or s["task"] != case["task"]
+            or s["dataset"] != case["dataset"]
+            for s in context
+        ):
+            raise ValueError(
+                "Support scan outside the assigned task or representation."
+            )
+        subjects = Counter(s["subject"] for s in context)
+        if mode == "3d":
+            if len(context) != 4 or len(subjects) != 4:
+                raise ValueError("A 3D draw requires four distinct support subjects.")
+        else:
+            pool = pools[case["task"], case["dataset"]]
+            if (
+                len(context) != 16
+                or set(subjects) != pool
+                or max(subjects.values()) - min(subjects.values()) > 1
+            ):
+                raise ValueError(
+                    "A 2D draw requires 16 supports balanced across its subject pool."
+                )
+            if type(record.get("slice_seed")) is not int:
+                raise ValueError("Missing 2D slice seed.")
+    if expected:
+        raise ValueError("The manifest is missing required queries.")
+    return manifest
+
+
+class ICLVolumes:
+    """Load and cache the preprocessed scans referenced by one held-out task."""
+
+    def __init__(self, data_root, manifest, task):
+        configs = manifest["tasks"][str(task)]["configs"]
+        self.dataset = MetaDataset_Multi_Extended(
+            dataset_dir=str(data_root),
+            data_loading_config=configs,
+            train_or_val="val",
+            train_or_val_split_rate=1.0,
+            skip_resize=True,
+        )
+        self.configs = {
+            c.get("directory", c["name"]): c["task_config"] for c in configs
+        }
+        lookup = {}
+        for index, sample in enumerate(self.dataset.data_samples):
+            path = Path(sample["sample"])
+            key = hashlib.sha256(path.name.encode()).hexdigest()
+            lookup[path.parent.parent.name, key] = index
+        self.cases = {}
+        for i, case in enumerate(manifest["cases"]):
+            if case["task"] == task:
+                directory = case["dataset"]
+                self.cases[i] = (lookup[directory, case["case_key"]], directory)
+        self.load = lru_cache(maxsize=24)(self._load)
+        self.foreground_slices = lru_cache(maxsize=None)(self._foreground_slices)
+
+    def _foreground_slices(self, case, axis):
+        _, label = self.load(case)
+        other_axes = tuple(i for i in range(3) if i != axis)
+        valid = torch.where(label.sum(dim=other_axes) > 0)[0].tolist()
+        if not valid:
+            raise ValueError(f"No foreground slices for case {case} along axis {axis}.")
+        return valid
+
+    def _load(self, case):
+        index, directory = self.cases[case]
+        item = self.dataset.get_single_item(index)
+        image = self.dataset.normalize_3d_volume(
+            torch.as_tensor(item["image"], dtype=torch.float32)
+        )
+        label = self.dataset.set_foreground_background(
+            item["label"], self.configs[directory]
+        )
+        label = self.dataset.normalize_3d_volume(
+            torch.as_tensor(label, dtype=torch.float32)
+        )
+        if image.shape != (128, 128, 128) or label.shape != image.shape:
+            raise ValueError("Expected aligned 128 x 128 x 128 inputs.")
+        if not torch.isfinite(image).all() or not ((label == 0) | (label == 1)).all():
+            raise ValueError(
+                "Expected finite image intensities and binary reference labels."
+            )
+        return image, label
 
 
 class MetaDataset_Multi_Extended_ordered(MetaDataset_Multi_Extended):

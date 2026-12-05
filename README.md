@@ -115,12 +115,12 @@ CSV metrics, the best validation checkpoint, and `last.ckpt` are written under `
 
 ### Subject-disjoint 3D and 2D ICL (Tables II and III)
 
-Run the [ICL evaluator](eval_script/eval_icl_disjoint.py) with either released checkpoint. Set `DATA_ROOT` to the directory containing the preprocessed 128 x 128 x 128 nnU-Net datasets named in the [frozen manifest](eval_script/icl_draws.json.gz).
+Use [eval_ICL.py](eval_script/eval_ICL.py) for 3D volumes and [eval_ICL_2D.py](eval_script/eval_ICL_2D.py) for 2D slices. Both accept S and L checkpoints. Set `DATA_ROOT` to the directory containing the preprocessed 128 x 128 x 128 nnU-Net datasets named in the [frozen manifest](splits/icl_draws.json.gz).
 
 ```bash
 WEIGHTS=UniMedSeg/checkpoints/UniMedSeg-S.ckpt
-python -m eval_script.eval_icl_disjoint --mode 3d --checkpoint_path "$WEIGHTS" --data_dir "$DATA_ROOT" --output results/icl_3d.json
-python -m eval_script.eval_icl_disjoint --mode 2d --checkpoint_path "$WEIGHTS" --data_dir "$DATA_ROOT" --output results/icl_2d.json
+python eval_script/eval_ICL.py --checkpoint_path "$WEIGHTS" --data_dir "$DATA_ROOT" --output results/icl_3d.json
+python eval_script/eval_ICL_2D.py --checkpoint_path "$WEIGHTS" --data_dir "$DATA_ROOT" --output results/icl_2d.json
 ```
 
 Both commands evaluate all 16 tasks. Add `--tasks 39` for liver alone. The manifest records each target and support scan, its subject and role, the ordered supports for each draw, and each 2D slice seed. Case keys are SHA-256 hashes of the original filename stems (excluding the channel suffix and NIfTI extension). Linked scans and raw/processed representations share a subject ID. The cohort excludes known training subjects. Each human dataset family has eight support subjects. The animal cohort has four support and three target subjects. Target and support subjects are disjoint across tasks. The cohort and 3D draw seed was 20261017. The 2D schedule used 20261018.
@@ -143,4 +143,4 @@ python eval_script/eval_ICL_2D.py --checkpoint_path UniMedSeg/checkpoints/UniMed
 python eval_script/eval_interactive.py --checkpoint_path UniMedSeg/checkpoints/UniMedSeg-L.ckpt
 ```
 
-Evaluation writes JSON metrics to `opensource_eval_results/`.
+Sample inference writes JSON metrics to `opensource_eval_results/`.

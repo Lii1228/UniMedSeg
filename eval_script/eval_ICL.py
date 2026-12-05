@@ -1,142 +1,233 @@
+"""Evaluate visual ICL on whole volumes or run the bundled Liver example."""
+
+import hashlib
 import json
-import os
 import sys
+import tempfile
+from collections import defaultdict
 from datetime import datetime
+from pathlib import Path
+from statistics import mean
+from types import MethodType
 
 import torch
-from dataloader import MetaDataset_Multi_Extended
 from torch.utils.data import DataLoader
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.append(PROJECT_ROOT)
+ROOT = Path(__file__).resolve().parents[1]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
 
-from config import evaluation_trainer, get_parser
-
-args = get_parser().parse_args()
-print(args)
-
-print("=" * 50)
-print("Running UniMedSeg in Open-Source Sample Mode")
-print("=" * 50)
-
-sample_config_path = os.path.join(PROJECT_ROOT, "Liver", "Liver.json")
-
-args.data_dir = PROJECT_ROOT
-
-try:
-    with open(sample_config_path, "r") as f:
-        data_loading_config = json.load(f)
-    print(f"Successfully loaded open-source config from {sample_config_path}")
-    print("The current sample task is:", data_loading_config[0]["name"])
-except Exception as e:
-    raise RuntimeError(
-        f"Failed to load sample config. Please make sure sample_config.json exists in the root directory. Error: {e}"
-    )
-# ----------------------------------------
-
+from eval_script.config import evaluation_trainer, get_parser
+from eval_script.dataloader import (
+    ICLVolumes,
+    MetaDataset_Multi_Extended,
+    icl_record_key,
+    load_icl_manifest,
+)
 from UniMedSeg.checkpoints import resolve_checkpoint
 from UniMedSeg.lightning_model import LightningModel
 
-checkpoint_path = resolve_checkpoint(args.checkpoint_path, args.checkpoint_index)
-model = LightningModel.load_from_checkpoint(
-    checkpoint_path, map_location="cpu", strict=True
-)
 
-# ================= Environment and Strategy Controls =================
-print("!!! Forcing Model Controls !!!")
+def file_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(8 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
-model.prob_2d = 0
-model.num_slices = 1
 
-model._sample_strategy = lambda dataset_name: 0
-print("-> Evaluation Mode ON: Model strategy forced to 0 (Random Visual Context only).")
-# =====================================================================
+def dice(intersection, predicted, reference):
+    denominator = predicted + reference
+    return 2 * intersection / denominator if denominator else 1.0
 
-total_params = sum(p.numel() for p in model.parameters())
-print("Total number of parameters: ", total_params)
-trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-print("Number of trainable parameters: ", trainable_params)
 
-dataset_val = MetaDataset_Multi_Extended(
-    dataset_dir=args.data_dir,
-    skip_resize=args.skip_resize,
-    data_loading_config=data_loading_config,
-    train_or_val="val",
-    train_or_val_split_rate=args.train_or_val_split_rate,
-    group_size=args.context_size + 1,
-    DDPM="_DDPM" in args.model_name,
-    len_divid=args.len_divid,
-    cut_length=True,
-)
-
-dataset_val.len_divid = 4
-batchsize = args.batch_size
-
-dataloader_val = DataLoader(
-    dataset_val,
-    batch_size=batchsize,
-    num_workers=args.workers,
-    pin_memory=True,
-    persistent_workers=args.workers > 0,
-)
-
-trainer = evaluation_trainer(args.device)
-
-target_prompt_types = ["dense"]
-
-final_results = {}
-
-print("=" * 50)
-print(f"Starting Individual Prompt Evaluation for: {target_prompt_types}")
-print("=" * 50)
-
-for p_type in target_prompt_types:
-    print(f"\n>>> Evaluating Prompt Type: [ {p_type} ] ...")
-
-    model.prompt_types_2d = [p_type]
-    model.prompt_types_3d = [p_type]
-
-    model.visualize_results = lambda *args, **kwargs: None
-
-    trainer.validate(model, dataloaders=dataloader_val)
-
-    metrics = model.trainer.callback_metrics
-
-    metrics_dict = {
-        key: value.item()
-        for key, value in metrics.items()
-        if isinstance(value, torch.Tensor)
+def summarize(rows, records, cases, mode):
+    """Score complete scans, average scans within subjects, then average tasks."""
+    expected = {icl_record_key(record) for record in records}
+    scans = defaultdict(list)
+    for row in rows:
+        key = icl_record_key(row)
+        if key not in expected:
+            raise ValueError(f"Duplicated or unexpected prediction {key}.")
+        expected.remove(key)
+        intersection, predicted, reference = (
+            row[k] for k in ("intersection", "predicted", "reference")
+        )
+        if not all(
+            type(n) is int for n in (intersection, predicted, reference)
+        ) or not 0 <= intersection <= min(predicted, reference):
+            raise ValueError("Invalid foreground counts.")
+        scans[row["case"]].append((intersection, predicted, reference))
+    if expected or not scans:
+        raise ValueError("Predictions do not cover the selected schedule.")
+    subjects = defaultdict(lambda: defaultdict(list))
+    for case_id, counts in scans.items():
+        if mode == "2d":
+            score = dice(*map(sum, zip(*counts)))
+        else:
+            score = mean(dice(*values) for values in counts)
+        case = cases[case_id]
+        subjects[case["task"]][case["subject"]].append(score)
+    task_dice = {
+        task: mean(mean(v) for v in people.values())
+        for task, people in subjects.items()
+    }
+    return {
+        "predictions": len(rows),
+        "task_scans": len(scans),
+        "task_dice": task_dice,
+        "macro_dice": mean(task_dice.values()),
     }
 
-    final_results[p_type] = metrics_dict
 
-    print(f">>> Result for {p_type}: {metrics_dict}")
+@torch.inference_mode()
+def predict(model, volumes, record, select_slices):
+    case, supports = record["case"], record["supports"]
+    image, label = volumes.load(case)
+    context = [volumes.load(i) for i in supports]
+    result = {"case": case, "draw": record["draw"]}
+    if select_slices is not None:
+        image, label, context, indices = select_slices(
+            volumes, record, image, label, context
+        )
+        result.update(indices)
 
-current_time = datetime.now().strftime("%H%M%S")
+    x = image[None, None].to(model.device)
+    images, masks = (
+        torch.stack(items)[None, :, None].to(model.device) for items in zip(*context)
+    )
+    output = model(x, images, masks)
+    if output.shape != x.shape or not torch.isfinite(output).all():
+        raise ValueError("Invalid model output.")
+    prediction = output[0, 0] > 0.5
+    reference = label.to(model.device) > 0.5
+    result.update(
+        intersection=int((prediction & reference).sum()),
+        predicted=int(prediction.sum()),
+        reference=int(reference.sum()),
+    )
+    return result
 
-if hasattr(model, "prob_2d") and model.prob_2d == 1:
-    mode_tag = "_2D"
-elif hasattr(model, "prob_2d") and model.prob_2d == 0:
-    mode_tag = "_3D"
-else:
-    mode_tag = "_mix"
 
-safe_save_dir = os.path.join(PROJECT_ROOT, "opensource_eval_results")
-os.makedirs(safe_save_dir, exist_ok=True)
+def benchmark(args, model, path, mode, select_slices):
+    manifest_path = args.manifest or ROOT / "splits" / "icl_draws.json.gz"
+    manifest = load_icl_manifest(manifest_path)
+    eligible = set(map(int, manifest["tasks"]))
+    tasks = set(args.tasks or eligible)
+    if not tasks <= eligible:
+        raise ValueError(f"Eligible tasks: {sorted(eligible)}")
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.manual_seed(20261018)
+    model.eval().float().to(args.device)
+    cases = manifest["cases"]
+    records = [
+        r
+        for r in manifest["records"]
+        if r["mode"] == mode and cases[r["case"]]["task"] in tasks
+    ]
+    rows = []
+    for task in sorted(tasks):
+        volumes = ICLVolumes(args.data_dir, manifest, task)
+        rows.extend(
+            predict(model, volumes, r, select_slices)
+            for r in records
+            if cases[r["case"]]["task"] == task
+        )
+        volumes.load.cache_clear()
+        volumes.foreground_slices.cache_clear()
+        print(f"Completed task {task}", flush=True)
+    return {
+        "mode": mode,
+        "manifest_sha256": file_digest(manifest_path),
+        "checkpoint_sha256": file_digest(path),
+        "summary": summarize(rows, records, cases, mode),
+        "records": rows,
+    }
 
-base_ckpt_name = os.path.basename(checkpoint_path)
-new_file_name = base_ckpt_name.replace(
-    ".ckpt",
-    f"_FLARE22_Sample_context{str(args.context_size)}{mode_tag}_random_context_{current_time}_ICL.json",
-)
 
-save_filename = os.path.join(safe_save_dir, new_file_name)
+def liver_sample(args, model, mode, extract_slices):
+    config = json.loads((ROOT / "Liver" / "Liver.json").read_text(encoding="utf-8"))
+    dataset = MetaDataset_Multi_Extended(
+        dataset_dir=str(ROOT),
+        data_loading_config=config,
+        train_or_val="val",
+        skip_resize=args.skip_resize,
+        train_or_val_split_rate=args.train_or_val_split_rate,
+        group_size=args.context_size + 1,
+        DDPM="_DDPM" in args.model_name,
+        len_divid=4,
+        cut_length=True,
+    )
+    loader = DataLoader(
+        dataset,
+        batch_size=args.batch_size,
+        num_workers=args.workers,
+        pin_memory=True,
+        persistent_workers=args.workers > 0,
+    )
+    model.prob_2d = int(mode == "2d")
+    model.num_slices = 1
+    model._sample_strategy = lambda dataset_name: 0
+    model.prompt_types_2d = model.prompt_types_3d = ["dense"]
+    model.visualize_results = lambda *args, **kwargs: None
+    if extract_slices is not None:
+        model._extract_multi_context_slices = MethodType(extract_slices, model)
+    trainer = evaluation_trainer(args.device)
+    trainer.validate(model, dataloaders=loader)
+    return {
+        "dense": {
+            k: v.item()
+            for k, v in trainer.callback_metrics.items()
+            if isinstance(v, torch.Tensor)
+        }
+    }
 
-print("\nFinal Results Dict:", json.dumps(final_results, indent=4))
 
-with open(save_filename, "w") as f:
-    json.dump(final_results, f, indent=4)
+def main(select_slices=None, sample_slice_extractor=None):
+    mode = "2d" if select_slices is not None else "3d"
+    parser = get_parser()
+    parser.description = f"Evaluate {mode.upper()} visual ICL on the benchmark or the bundled Liver example."
+    group = parser.add_argument_group("subject-disjoint benchmark")
+    group.add_argument(
+        "--data_dir",
+        type=Path,
+        help="Preprocessed benchmark root. Omit to run the Liver sample.",
+    )
+    group.add_argument(
+        "--manifest", type=Path, help="Override the frozen ICL draw file."
+    )
+    group.add_argument(
+        "--tasks",
+        nargs="+",
+        type=int,
+        help="Evaluate selected task IDs (default: all 16).",
+    )
+    parser.add_argument("--output", type=Path, help="Output JSON path.")
+    args = parser.parse_args()
+    if (args.manifest or args.tasks) and args.data_dir is None:
+        parser.error("--manifest and --tasks require --data_dir")
+    path = resolve_checkpoint(args.checkpoint_path, args.checkpoint_index)
+    model = LightningModel.load_from_checkpoint(path, map_location="cpu", strict=True)
+    if args.data_dir is not None:
+        result = benchmark(args, model, path, mode, select_slices)
+        output = args.output or Path(f"results/icl_{mode}.json")
+    else:
+        result = liver_sample(args, model, mode, sample_slice_extractor)
+        tag = "Random_Retrieval" if mode == "2d" else "random_context"
+        name = f"{path.stem}_FLARE22_Sample_context{args.context_size}_{mode.upper()}_{tag}_{datetime.now():%H%M%S}_ICL.json"
+        output = args.output or ROOT / "opensource_eval_results" / name
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", dir=output.parent, delete=False, encoding="utf-8"
+    ) as handle:
+        json.dump(result, handle, allow_nan=False)
+    Path(handle.name).replace(output)
+    print(json.dumps(result.get("summary", result), indent=2))
+    print(f"Saved {output}")
 
-print("=" * 50)
-print(f"Detailed evaluation metrics saved to:\n{save_filename}")
-print("=" * 50)
+
+if __name__ == "__main__":
+    main()
