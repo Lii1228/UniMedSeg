@@ -132,15 +132,35 @@ Both commands evaluate all 16 tasks. Add `--tasks 39` for liver alone. The manif
 
 At inference the model receives the query image and support image-mask pairs. The 2D sampler uses the reference mask to select a foreground query slice. The evaluator thresholds raw outputs at 0.5, averages scan scores within each subject, weights subjects equally within each task, and weights the 16 tasks equally. The JSON output includes per-prediction foreground counts, chosen slice indices in 2D, task Dice, macro Dice, and the checkpoint and manifest hashes. Scores are fractions on [0, 1].
 
-### Sample inference
+### Five-case Liver ICL example
 
-The first command runs the Brain text sample with L. The other entry points use the Liver examples for visual in-context or interactive evaluation.
+The default ICL commands use the [fixed example draws](splits/liver_example.json.gz). `case1` is the target in every round. `case2` through `case5` supply the four labeled supports. Both checkpoints use identical query slices, supports and ordering.
+
+- **3D:** Each of eight rounds uses all four support volumes in the recorded order. Average the eight whole-volume Dice scores.
+- **2D:** Each round samples one foreground query slice along each of the three axes. Each query receives 16 same-axis foreground support slices, four draws per support case. Slice draws can repeat. Sum the intersections and both foreground counts across the 24 predictions to compute one scan Dice.
+
+```bash
+for size in S L; do
+  weights="UniMedSeg/checkpoints/UniMedSeg-${size}.ckpt"
+  python eval_script/eval_ICL_2D.py --checkpoint_path "$weights" --output "opensource_eval_results/Liver_${size}_2d.json"
+  python eval_script/eval_ICL.py --checkpoint_path "$weights" --output "opensource_eval_results/Liver_${size}_3d.json"
+done
+```
+
+Each result file records the checkpoint and draw-file hashes, ordered support indices, per-prediction foreground counts, and the 2D query and support slice indices. Case index 0 is `case1`, followed by `case2` through `case5` at indices 1 through 4.
+
+The following Dice scores use the published checkpoints. The example scores are for the single target `case1`. The paper columns are cohort means for the liver task in Tables III and II. Differences are example minus paper, in percentage points.
+
+| Model | 2D example | 2D paper | Difference (pp) | 3D example | 3D paper | Difference (pp) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| S | 81.58% | 79.33% | +2.25 | 95.14% | 94.09% | +1.05 |
+| L | 75.16% | 79.45% | -4.29 | 95.48% | 95.11% | +0.37 |
+
+### Text and interactive examples
+
+The text example uses Brain and the interactive example uses Liver. These commands write their results under `opensource_eval_results/`.
 
 ```bash
 bash run_inference.sh UniMedSeg/checkpoints/UniMedSeg-L.ckpt
-python eval_script/eval_ICL.py --checkpoint_path UniMedSeg/checkpoints/UniMedSeg-S.ckpt
-python eval_script/eval_ICL_2D.py --checkpoint_path UniMedSeg/checkpoints/UniMedSeg-S.ckpt
 python eval_script/eval_interactive.py --checkpoint_path UniMedSeg/checkpoints/UniMedSeg-L.ckpt
 ```
-
-Sample inference writes JSON metrics to `opensource_eval_results/`.
