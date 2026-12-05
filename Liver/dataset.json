@@ -20,5 +20,5 @@
     },
     "file_ending": ".nii.gz",
     "Note": "FLARE22",
-    "numTraining": 50
+    "numTraining": 5
 }

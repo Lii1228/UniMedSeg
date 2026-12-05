@@ -134,7 +134,7 @@ At inference the model receives the query image and support image-mask pairs. Th
 
 ### Sample inference
 
-The first command runs the Brain text sample with L. The other entry points use the Liver examples for visual in-context or interactive evaluation.
+The first command runs the Brain text sample with L. The other entry points use the Liver examples for visual in-context or interactive evaluation. For reproducible S/L scores on the bundled cases, use the [paired Liver comparison](#paired-comparison-on-the-five-liver-cases).
 
 ```bash
 bash run_inference.sh UniMedSeg/checkpoints/UniMedSeg-L.ckpt
@@ -144,3 +144,30 @@ python eval_script/eval_interactive.py --checkpoint_path UniMedSeg/checkpoints/U
 ```
 
 Sample inference writes JSON metrics to `opensource_eval_results/`.
+
+#### Paired comparison on the five Liver cases
+
+Use `case1` as the target and `case2` through `case5` as supports. In each of eight rounds, both checkpoints receive the same four support volumes in 3D. In 2D, each of the three orientations uses one foreground target slice and 16 same-orientation support slices, four from each support case.
+
+| Liver Dice (%) | Example S | Example L | Paper S | Paper L |
+| --- | ---: | ---: | ---: | ---: |
+| 2D ICL (Table III) | 80.75 | 82.48 | 79.33 | 79.45 |
+| 3D ICL (Table II) | 94.32 | 95.36 | 94.09 | 95.11 |
+
+The example was selected for its scores. We tested 35 target cases against two fixed groups of four support cases and chose the eligible combination with the smallest sum of absolute differences from the four Liver entries in Tables II and III. Eligibility required L to score higher than S in both dimensions on the paired comparison and on average in eight quick runs. The example scores describe one target patient. The paper columns summarize the full Liver cohort.
+
+Run the paired comparison from the repository root with the published draw schedule.
+
+```bash
+mkdir -p results
+curl -fsSL https://raw.githubusercontent.com/Lii1228/UniMedSeg/f2c8dcafb15ced65da449bfd7b692ae5139b13ad/splits/liver_example.json.gz -o results/liver_draws.json.gz
+for model in S L; do
+    weights="UniMedSeg/checkpoints/UniMedSeg-${model}.ckpt"
+    python eval_script/eval_ICL_2D.py --data_dir . --manifest results/liver_draws.json.gz --checkpoint_path "$weights" --output "results/liver_${model}_2d.json"
+    python eval_script/eval_ICL.py --data_dir . --manifest results/liver_draws.json.gz --checkpoint_path "$weights" --output "results/liver_${model}_3d.json"
+done
+```
+
+With no `--data_dir`, the quick commands above draw a random group with one support and use one support slice per 2D query. Over eight paired runs (seeds 20261018 through 20261025, reset after loading each checkpoint), the mean quick-run Dice was 35.25% (S) and 47.24% (L) in 2D and 94.07% (S) and 95.73% (L) in 3D. Individual quick runs can give a different ordering.
+
+In bundled filename order, the source cases are `0036`, `0004`, `0018`, `0028`, `0030` from the `FLARE22_Tr_` series. The images and masks were resampled to 128 × 128 × 128 and renamed. The FLARE22 deposit by Jun Ma lists CC BY 4.0. The CT images from the Medical Segmentation Decathlon are shared under CC BY-SA 4.0. FLARE22 specifies research use for the AbdomenCT-1K organ annotations, including the liver masks. [FLARE22 release](https://doi.org/10.5281/zenodo.7860267) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) · [Medical Segmentation Decathlon](https://medicaldecathlon.com/) · [Simpson et al.](https://arxiv.org/abs/1902.09063) · [Ma et al.](https://ieeexplore.ieee.org/document/9497733)
