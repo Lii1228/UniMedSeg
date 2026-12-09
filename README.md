@@ -1,5 +1,9 @@
 # UniMedSeg
 
+[![arXiv:2607.12896](https://img.shields.io/badge/arXiv-2607.12896-b31b1b.svg)](https://arxiv.org/pdf/2607.12896)
+
+This repository contains the official code for [our UniMedSeg paper](https://arxiv.org/pdf/2607.12896).
+
 UniMedSeg supports visual in-context learning (ICL), interactive segmentation, and text-guided segmentation of medical images. UniMedSeg-S and UniMedSeg-L share the same training and evaluation scripts.
 
 ## Setup
