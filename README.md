@@ -62,10 +62,10 @@ python -m train_script.train \
     --variant S --init "${BASE_WEIGHTS}" \
     --data_dir "${DATA_ROOT}" --task_config train_script/train.json \
     --train_gpus '(0,1,2,3,4,5,6,7)' --seed 0 --max_epochs 1000 \
-    --precision 32 --validation_first 0 --workers 8 --loss_seg DiceCE_loss \
-    --lr 0.00001 --lr_decline_patience 120 --skip_resize True --len_divid 50 \
+    --precision 32 --validation_first 0 --workers 8 --loss_seg dice_sigmoid \
+    --lr 0.001 --lr_decline_patience 120 --skip_resize True --len_divid 50 \
     --context_size 3 --gin_prob 0.05 --grad_checkpointing_base 0 \
-    --grad_checkpointing 1 --batch_size 1 --prob_2d 0 --num_slices 1 \
+    --grad_checkpointing 1 --batch_size 1 --prob_2d 0.35 --num_slices 1 \
     --prob_a 1 --prob_c 0 --prob_ac 0 --prob_text 0 --prob_at 0 \
     --prob_ct 0 --prob_act 0 --flip_prob 0 --sobel_prob 0
 ```
